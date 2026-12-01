@@ -125,6 +125,10 @@ class Settings(BaseSettings):
     # ACME directory URL. Defaults to Let's Encrypt *staging* — safe for tests
     # and unthrottled; point at the production directory only for real certs.
     acme_directory_url: str = "https://acme-staging-v02.api.letsencrypt.org/directory"
+    # Directory the "Test (staging)" button issues against. Never stored: the
+    # test discards its certificate. Its account key is kept apart from the
+    # production one (keyed by this URL).
+    acme_staging_directory_url: str = "https://acme-staging-v02.api.letsencrypt.org/directory"
     # Contact email registered with the ACME account (expiry warnings, ToS).
     acme_account_email: str | None = None
     # Webroot the HTTP-01 challenge files are written to. nginx serves this dir

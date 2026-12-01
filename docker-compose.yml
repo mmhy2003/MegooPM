@@ -31,6 +31,7 @@ x-backend-env: &backend-env
   NGINX_RELOAD_TOKEN: ${NGINX_RELOAD_TOKEN:?NGINX_RELOAD_TOKEN is required (openssl rand -hex 32)}
   # Real certificates by default; point at the staging directory to test.
   ACME_DIRECTORY_URL: ${ACME_DIRECTORY_URL:-https://acme-v02.api.letsencrypt.org/directory}
+  ACME_STAGING_DIRECTORY_URL: ${ACME_STAGING_DIRECTORY_URL:-https://acme-staging-v02.api.letsencrypt.org/directory}
   ACME_ACCOUNT_EMAIL: ${ACME_ACCOUNT_EMAIL:-}
   ACME_DNS_PROPAGATION_TIMEOUT_SECONDS: ${ACME_DNS_PROPAGATION_TIMEOUT_SECONDS:-120}
   ACME_DNS_PROPAGATION_INTERVAL_SECONDS: ${ACME_DNS_PROPAGATION_INTERVAL_SECONDS:-5}
