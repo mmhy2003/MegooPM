@@ -73,6 +73,14 @@ One file per object, named by id so updates rewrite in place (never duplicate):
   404. That `root` is load-bearing: without it OpenResty serves its own welcome
   page instead.
 
+  The default server also serves `/.well-known/acme-challenge/` from
+  `/data/certs/_acme-challenge/` (a `^~` location in the base config, so it
+  wins over the default site in every mode). A Let's Encrypt HTTP-01
+  certificate can therefore be issued for a domain that has no host yet. The
+  path is static: an install that overrides `ACME_HTTP_CHALLENGE_DIR` does not
+  get this catch-all. `infra/nginx/tests/acme-challenge.sh` checks it end to
+  end.
+
 - `megoopm-error-{code}.html` + `megoopm-errors.conf.inc` — the **branded error
   pages**. Eight documents, one per status MegooPM brands (400, 401, 403, 404,
   500, 502, 503, 504), written into `NGINX_DEFAULT_DIR` beside the default

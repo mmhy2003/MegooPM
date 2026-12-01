@@ -32,3 +32,15 @@ def test_the_healthcheck_is_exempt() -> None:
     # AppSec fails closed; a CrowdSec outage must not mark nginx unhealthy.
     block = _default_server()
     assert re.search(r'if ngx\.var\.uri ~= "/healthz" then', block)
+
+
+def test_the_default_server_serves_acme_challenges_before_the_default_site() -> None:
+    # A domain with no host yet must still pass HTTP-01; `^~` beats the default
+    # site's `location /` in every mode.
+    block = _default_server()
+    assert re.search(
+        r"location \^~ /\.well-known/acme-challenge/ \{\s*"
+        r'default_type "text/plain";\s*'
+        r"alias /data/certs/_acme-challenge/;\s*\}",
+        block,
+    )
