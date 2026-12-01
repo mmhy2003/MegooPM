@@ -6,7 +6,7 @@
  * isolation. Error/domain normalization is reused from the Proxy Hosts lib.
  */
 
-import type { AcmeChallenge, Certificate, LetsEncryptCertificateCreate } from "@/lib/api";
+import type { AcmeChallenge, Certificate, LetsEncryptCertificateCreate, TaskStatus } from "@/lib/api";
 
 /** How close a certificate is to (or past) its expiry, for visual flagging. */
 export type ExpiryLevel = "none" | "ok" | "warning" | "expired";
@@ -111,4 +111,51 @@ export function letsEncryptPayload(input: LetsEncryptFormInput): LetsEncryptForm
       dns_credential_id: isDns ? Number(input.dnsCredentialId) : null,
     },
   };
+}
+
+/**
+ * What a staging test covers: domains, challenge, account email and (DNS-01
+ * only) the credential. The name is not sent to Let's Encrypt, so renaming
+ * keeps a result.
+ */
+export function stagingTestSignature(
+  input: Pick<LetsEncryptFormInput, "domains" | "challenge" | "accountEmail" | "dnsCredentialId">,
+): string {
+  return JSON.stringify([
+    input.domains,
+    input.challenge,
+    input.accountEmail.trim(),
+    input.challenge === "dns-01" ? input.dnsCredentialId : "",
+  ]);
+}
+
+export type StagingTestOutcome =
+  | { kind: "passed"; domains: string[] }
+  | { kind: "simulated"; domains: string[] }
+  | { kind: "failed"; errors: string[] }
+  | { kind: "running" };
+
+/** The shape `app.tasks.certs.test_issue` returns. */
+interface StagingTestResult {
+  ok?: boolean;
+  simulated?: boolean;
+  domain_names?: string[];
+  error?: string | null;
+}
+
+function errorLines(text: string | null | undefined, fallback: string): string[] {
+  const lines = (text ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
+  return lines.length > 0 ? lines : [fallback];
+}
+
+/** Turn the polled task into what the dialog shows. */
+export function stagingTestOutcome(status: TaskStatus): StagingTestOutcome {
+  if (!status.ready) return { kind: "running" };
+  if (status.status === "FAILURE" || status.error) {
+    return { kind: "failed", errors: errorLines(status.error, "The test task failed.") };
+  }
+  const result = (status.result ?? {}) as StagingTestResult;
+  const domains = result.domain_names ?? [];
+  if (result.ok) return result.simulated ? { kind: "simulated", domains } : { kind: "passed", domains };
+  return { kind: "failed", errors: errorLines(result.error, "Let's Encrypt staging refused the request.") };
 }

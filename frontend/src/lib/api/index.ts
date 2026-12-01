@@ -39,6 +39,7 @@ export type {
   CustomCertificateCreate,
   LetsEncryptCertificateCreate,
   CertificateIssued,
+  CertificateTestEnqueued,
   CertificateProvider,
   CertificateStatus,
   AcmeChallenge,
