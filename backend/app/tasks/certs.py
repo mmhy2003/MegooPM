@@ -1,9 +1,13 @@
-"""Celery tasks for certificate issuance, renewal, and the auto-renew sweep.
+"""Celery tasks for certificate issuance, renewal, the auto-renew sweep, and the staging test.
 
 These are the tracked, observable seam the issue asks for: requesting a Let's
 Encrypt certificate (or renewing one) runs here and its progress is retrievable
 via ``GET /tasks/{id}``. On success a certificate's material lands on the shared
 volume and an nginx reload is enqueued so the new cert is served immediately.
+
+``test_issue`` is the new-certificate dialog's "Test (staging)": the same
+issuance run against Let's Encrypt staging, its certificate discarded. It
+writes no row, no file and reloads nothing.
 
 Like the nginx reload task, these run outside FastAPI's event loop, so they open
 their own short-lived async session via :func:`asyncio.run`.
@@ -23,8 +27,8 @@ from app.models.certificate import Certificate
 from app.models.enums import CertificateStatus
 from app.schemas.events import Event
 from app.services.certs import dns_credentials
-from app.services.certs.acme_client import ChallengeType
-from app.services.certs.issuance import build_issuer, issue_for_certificate
+from app.services.certs.acme_client import CertIssuer, ChallengeType
+from app.services.certs.issuance import build_acme_issuer, build_issuer, issue_for_certificate
 from app.services.certs.renewal import list_due_certificate_ids
 from app.services.events import publish
 
@@ -120,6 +124,70 @@ def renew_certificate(cert_id: int) -> dict:
     return issue_certificate(cert_id)
 
 
+async def _test_issue_async(
+    domain_names: list[str],
+    challenge: str,
+    account_email: str | None,
+    dns_credential_id: int | None,
+    *,
+    session_factory: async_sessionmaker | None = None,
+    issuer: CertIssuer | None = None,
+) -> dict:
+    """Run one issuance on Let's Encrypt staging and discard the certificate.
+
+    Never raises: the outcome is the return value, so the dialog reads one
+    shape. No certificate row, no file under the certs folder, no reload, no
+    event. ``session_factory`` and ``issuer`` are injectable for tests, like
+    ``_issue_async``. The database is opened only for DNS-01, to load the
+    credential: no secret travels in the task arguments.
+    """
+    result = {
+        "ok": False,
+        "simulated": False,
+        "challenge": challenge,
+        "domain_names": list(domain_names),
+        "error": None,
+    }
+    if settings.acme_self_signed:
+        return {**result, "ok": True, "simulated": True}
+    engine = None
+    try:
+        if issuer is None:
+            dns_provider = None
+            if challenge == ChallengeType.DNS_01:
+                if session_factory is None:
+                    engine = create_async_engine(settings.database_url, poolclass=NullPool)
+                    session_factory = async_sessionmaker(engine, expire_on_commit=False)
+                async with session_factory() as session:
+                    dns_provider = await dns_credentials.build_provider_by_id(
+                        session, dns_credential_id
+                    )
+            issuer = build_acme_issuer(
+                directory_url=settings.acme_staging_directory_url,
+                account_email=account_email or settings.acme_account_email,
+                challenge_type=challenge,
+                dns_provider=dns_provider,
+            )
+        issuer.issue(list(domain_names))
+    except Exception as exc:  # noqa: BLE001 - a failed test is a result, not a task failure
+        return {**result, "error": str(exc) or type(exc).__name__}
+    finally:
+        if engine is not None:
+            await engine.dispose()
+    return {**result, "ok": True}
+
+
+@celery_app.task(name="app.tasks.certs.test_issue")
+def test_issue(
+    domain_names: list[str],
+    challenge: str,
+    account_email: str | None = None,
+    dns_credential_id: int | None = None,
+) -> dict:
+    """The new-certificate dialog's "Test (staging)": issue on staging, keep nothing."""
+    return asyncio.run(_test_issue_async(domain_names, challenge, account_email, dns_credential_id))
+
+
 async def _due_ids_async() -> list[int]:
     engine = create_async_engine(settings.database_url, poolclass=NullPool)
     try:
@@ -194,4 +262,5 @@ __all__ = [
     "issue_certificate",
     "renew_certificate",
     "renew_due_certificates",
+    "test_issue",
 ]

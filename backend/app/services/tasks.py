@@ -10,7 +10,7 @@ from typing import Any
 
 from app.core.celery_app import celery_app
 from app.schemas.tasks import TaskEnqueued, TaskStatus
-from app.tasks.certs import issue_certificate, renew_certificate
+from app.tasks.certs import issue_certificate, renew_certificate, test_issue
 from app.tasks.nginx import reload_nginx_config
 from app.tasks.sample import add
 
@@ -36,6 +36,18 @@ def enqueue_cert_issue(cert_id: int) -> TaskEnqueued:
 def enqueue_cert_renew(cert_id: int) -> TaskEnqueued:
     """Enqueue renewal for a certificate row and return its handle."""
     async_result = renew_certificate.delay(cert_id)
+    return TaskEnqueued(task_id=async_result.id, status=async_result.status)
+
+
+def enqueue_cert_test(
+    *,
+    domain_names: list[str],
+    challenge: str,
+    account_email: str | None,
+    dns_credential_id: int | None,
+) -> TaskEnqueued:
+    """Enqueue a Let's Encrypt staging test run and return its handle."""
+    async_result = test_issue.delay(domain_names, challenge, account_email, dns_credential_id)
     return TaskEnqueued(task_id=async_result.id, status=async_result.status)
 
 

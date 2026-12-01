@@ -154,6 +154,16 @@ def build_provider(credential: DnsProviderCredential) -> LexiconDnsProvider:
     return LexiconDnsProvider(credential.provider, decrypted_options(credential))
 
 
+async def build_provider_by_id(db: AsyncSession, credential_id: int | None) -> LexiconDnsProvider:
+    """Resolve a saved DNS credential id into a ready provider."""
+    if credential_id is None:
+        raise DnsProviderNotConfigured("Choose DNS provider credentials for the DNS-01 challenge.")
+    credential = await get_credential(db, int(credential_id))
+    if credential is None:
+        raise DnsProviderNotConfigured(f"DNS credential {credential_id} no longer exists")
+    return build_provider(credential)
+
+
 async def build_provider_for(db: AsyncSession, certificate: Certificate) -> LexiconDnsProvider:
     """Resolve ``certificate.meta['dns_credential_id']`` into a ready provider."""
     credential_id = (certificate.meta or {}).get("dns_credential_id")
@@ -161,10 +171,7 @@ async def build_provider_for(db: AsyncSession, certificate: Certificate) -> Lexi
         raise DnsProviderNotConfigured(
             "Certificate has no DNS credential; choose one for the DNS-01 challenge."
         )
-    credential = await get_credential(db, int(credential_id))
-    if credential is None:
-        raise DnsProviderNotConfigured(f"DNS credential {credential_id} no longer exists")
-    return build_provider(credential)
+    return await build_provider_by_id(db, credential_id)
 
 
 def verify_credential(credential: DnsProviderCredential, domain: str) -> None:
@@ -184,6 +191,7 @@ __all__ = [
     "CredentialInUseError",
     "DuplicateCredentialNameError",
     "build_provider",
+    "build_provider_by_id",
     "build_provider_for",
     "certificates_using",
     "create_credential",
