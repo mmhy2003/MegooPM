@@ -13,6 +13,7 @@ export type Certificate = Schemas["CertificateRead"];
 export type CustomCertificateCreate = Schemas["CustomCertificateCreate"];
 export type LetsEncryptCertificateCreate = Schemas["LetsEncryptCertificateCreate"];
 export type CertificateIssued = Schemas["CertificateIssued"];
+export type CertificateTestEnqueued = Schemas["CertificateTestEnqueued"];
 export type CertificateProvider = Schemas["CertificateProvider"];
 export type CertificateStatus = Schemas["CertificateStatus"];
 export type AcmeChallenge = "http-01" | "dns-01";
@@ -27,6 +28,9 @@ export const certificates = {
   /** Enqueue ACME issuance; the response carries a `task_id` to poll. */
   requestLetsEncrypt: (body: LetsEncryptCertificateCreate) =>
     api.post<CertificateIssued>(`${BASE}/letsencrypt`, body),
+  /** Run the same request on Let's Encrypt staging; nothing is saved. Poll the `task_id`. */
+  testLetsEncrypt: (body: LetsEncryptCertificateCreate) =>
+    api.post<CertificateTestEnqueued>(`${BASE}/letsencrypt/test`, body),
   /** Enqueue renewal/re-issuance; the response carries a `task_id` to poll. */
   renew: (id: number) => api.post<CertificateIssued>(`${BASE}/${id}/renew`),
   remove: (id: number) => api.delete<void>(`${BASE}/${id}`),

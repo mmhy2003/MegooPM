@@ -8,6 +8,10 @@
 -- and, when AppSec is configured, forwards the request to the WAF; on a hit it
 -- ends the request itself.
 --
+-- It skips the ACME HTTP-01 path on plain HTTP: every port-80 server block
+-- maps it to the token folder and never to an upstream. Over HTTPS the path
+-- stays checked.
+--
 -- It fails open: if the module never initialised (see
 -- megoopm_crowdsec_init.lua), requests are allowed. That is logged once per
 -- worker, not per request — the default sites call this for every scanner hit,
@@ -46,6 +50,13 @@ local function clear_mark_when_allowed(csmod)
     unmarking = csmod
 end
 
+-- Every plain-HTTP server block maps this path to the ACME token folder and
+-- never to an upstream (the host templates and the default server alike), so
+-- checking it can only fail a Let's Encrypt validation: during a ban, or while
+-- AppSec is down (it fails closed). Over HTTPS the path reaches the host's
+-- app, and stays checked.
+local ACME_CHALLENGE = "/.well-known/acme-challenge/"
+
 -- `key` is the live log host key of a server that bounces in the
 -- server-rewrite phase: there the bouncer runs before the server's own
 -- `set $mgm_key`, and a denial ends the request before it, so the request
@@ -53,6 +64,10 @@ end
 function M.check(key)
     if key then
         pcall(function() ngx.var.mgm_key = key end)
+    end
+    if ngx.var.scheme == "http"
+        and string.sub(ngx.var.uri, 1, #ACME_CHALLENGE) == ACME_CHALLENGE then
+        return
     end
     local csmod = _G.megoopm_crowdsec
     if not csmod then

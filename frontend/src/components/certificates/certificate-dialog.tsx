@@ -1,17 +1,23 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import {
   ACME_CHALLENGES,
   certificates,
   dnsCredentials,
+  pollTask,
   type AcmeChallenge,
   type DnsCredential,
 } from "@/lib/api";
 import { describeError } from "@/components/proxy-hosts/lib";
-import { letsEncryptPayload } from "@/components/certificates/lib";
+import {
+  letsEncryptPayload,
+  stagingTestOutcome,
+  stagingTestSignature,
+  type StagingTestOutcome,
+} from "@/components/certificates/lib";
 import { credentialLabel } from "@/components/dns-providers/lib";
 import { DomainTagsInput } from "@/components/domains/domain-tags-input";
 import { Button } from "@/components/ui/button";
@@ -40,6 +46,9 @@ const CHALLENGE_LABELS: Record<AcmeChallenge, string> = {
   "http-01": "HTTP-01 (webroot)",
   "dns-01": "DNS-01 (wildcards)",
 };
+
+/** DNS-01 propagation alone can take 2 minutes; pollTask's default 2 minutes is too short. */
+const STAGING_TEST_TIMEOUT_MS = 5 * 60_000;
 
 /** A newly-enqueued async job the parent should poll for completion. */
 export interface PendingTask {
@@ -93,9 +102,33 @@ export function CertificateDialog({
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  async function submitLetsEncrypt() {
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<{
+    signature: string;
+    outcome: StagingTestOutcome;
+  } | null>(null);
+  const testAbort = useRef<AbortController | null>(null);
+  // The dialog is mounted only while open: unmounting stops polling. The worker
+  // still finishes the staging order and discards it.
+  useEffect(() => () => testAbort.current?.abort(), []);
+
+  const busy = saving || testing;
+  const signature = stagingTestSignature({
+    domains: leDomains,
+    challenge,
+    accountEmail,
+    dnsCredentialId,
+  });
+  // Derived, not cleared by an effect: a result is shown only for the form it tested.
+  const shownTest = testResult && testResult.signature === signature ? testResult.outcome : null;
+
+  /** Sets the error line and returns null when the form can't be sent. */
+  function validLetsEncrypt() {
     setError(null);
-    if (leDomainsInvalid) return setError("Fix the highlighted domain first.");
+    if (leDomainsInvalid) {
+      setError("Fix the highlighted domain first.");
+      return null;
+    }
     const result = letsEncryptPayload({
       name: leName,
       domains: leDomains,
@@ -103,11 +136,20 @@ export function CertificateDialog({
       accountEmail,
       dnsCredentialId,
     });
-    if (!result.ok) return setError(result.error);
+    if (!result.ok) {
+      setError(result.error);
+      return null;
+    }
+    return result.body;
+  }
+
+  async function submitLetsEncrypt() {
+    const body = validLetsEncrypt();
+    if (!body) return;
 
     setSaving(true);
     try {
-      const issued = await certificates.requestLetsEncrypt(result.body);
+      const issued = await certificates.requestLetsEncrypt(body);
       toast.success("Issuance requested — this can take a minute.");
       onOpenChange(false);
       onSaved({ taskId: issued.task_id, label: `Issuing “${issued.certificate.name}”` });
@@ -117,6 +159,28 @@ export function CertificateDialog({
       toast.error(described.message);
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function testLetsEncrypt() {
+    const body = validLetsEncrypt();
+    if (!body) return;
+    const tested = signature;
+    const controller = new AbortController();
+    testAbort.current = controller;
+    setTestResult(null);
+    setTesting(true);
+    try {
+      const enqueued = await certificates.testLetsEncrypt(body);
+      const status = await pollTask(enqueued.task_id, {
+        timeoutMs: STAGING_TEST_TIMEOUT_MS,
+        signal: controller.signal,
+      });
+      setTestResult({ signature: tested, outcome: stagingTestOutcome(status) });
+    } catch (err) {
+      if ((err as { name?: string }).name !== "AbortError") setError(describeError(err).message);
+    } finally {
+      setTesting(false);
     }
   }
 
@@ -171,7 +235,7 @@ export function CertificateDialog({
                 value={leName}
                 onChange={(e) => setLeName(e.target.value)}
                 placeholder="prod-wildcard"
-                disabled={saving}
+                disabled={busy}
               />
             </div>
             <div className="space-y-1.5">
@@ -182,7 +246,7 @@ export function CertificateDialog({
                 onChange={setLeDomains}
                 onPendingInvalidChange={setLeDomainsInvalid}
                 placeholder="example.com"
-                disabled={saving}
+                disabled={busy}
               />
               <p className="text-xs text-muted-foreground">
                 Press Enter or comma after each domain. DNS-01 is required for wildcards like{" "}
@@ -197,7 +261,7 @@ export function CertificateDialog({
                   onValueChange={(v) => setChallenge(v as AcmeChallenge)}
                   items={CHALLENGE_LABELS}
                 >
-                  <SelectTrigger id="le-challenge" disabled={saving}>
+                  <SelectTrigger id="le-challenge" disabled={busy}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -217,7 +281,7 @@ export function CertificateDialog({
                   value={accountEmail}
                   onChange={(e) => setAccountEmail(e.target.value)}
                   placeholder="ops@example.com"
-                  disabled={saving}
+                  disabled={busy}
                 />
               </div>
             </div>
@@ -233,7 +297,7 @@ export function CertificateDialog({
                     dnsOptions.map((c) => [String(c.id), credentialLabel(c)]),
                   )}
                   placeholder="Choose saved credentials"
-                  disabled={saving || dnsOptions.length === 0}
+                  disabled={busy || dnsOptions.length === 0}
                   searchLabel="Search DNS credentials"
                 />
                 <p className="text-xs text-muted-foreground">
@@ -246,6 +310,8 @@ export function CertificateDialog({
               </div>
             ) : null}
 
+            {shownTest ? <StagingTestResultBox outcome={shownTest} /> : null}
+
             {error ? (
               <p role="alert" className="text-sm text-destructive">
                 {error}
@@ -256,7 +322,10 @@ export function CertificateDialog({
               <Button variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>
                 Cancel
               </Button>
-              <Button onClick={submitLetsEncrypt} disabled={saving}>
+              <Button variant="outline" onClick={testLetsEncrypt} disabled={busy}>
+                {testing ? "Testing…" : "Test (staging)"}
+              </Button>
+              <Button onClick={submitLetsEncrypt} disabled={busy}>
                 {saving ? "Requesting…" : "Request certificate"}
               </Button>
             </DialogFooter>
@@ -329,5 +398,53 @@ export function CertificateDialog({
         </Tabs>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** Let's Encrypt staging's verdict, shown above the buttons. */
+function StagingTestResultBox({ outcome }: { outcome: StagingTestOutcome }) {
+  if (outcome.kind === "passed") {
+    return (
+      <div role="status" className="rounded-md border border-success/30 bg-success/5 p-3 text-sm">
+        <p className="font-medium text-success">Staging test passed</p>
+        <p className="text-muted-foreground">
+          Let&apos;s Encrypt staging issued a certificate for {outcome.domains.join(", ")}. Nothing
+          was saved.
+        </p>
+      </div>
+    );
+  }
+  if (outcome.kind === "failed") {
+    return (
+      <div
+        role="status"
+        className="rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm"
+      >
+        <p className="font-medium text-destructive">Staging test failed</p>
+        <ul className="mt-1 space-y-1">
+          {outcome.errors.map((line) => (
+            <li key={line} className="font-mono text-xs break-words">
+              {line}
+            </li>
+          ))}
+        </ul>
+      </div>
+    );
+  }
+  const [title, detail] =
+    outcome.kind === "simulated"
+      ? [
+          "Simulated test",
+          "ACME_SELF_SIGNED is on, so Let's Encrypt was not contacted. Nothing was saved.",
+        ]
+      : [
+          "Test still running",
+          "Let's Encrypt staging has not answered after 5 minutes. You can still request the certificate.",
+        ];
+  return (
+    <div role="status" className="rounded-md border bg-muted/40 p-3 text-sm">
+      <p className="font-medium">{title}</p>
+      <p className="text-muted-foreground">{detail}</p>
+    </div>
   );
 }

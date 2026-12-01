@@ -1622,6 +1622,25 @@
         "title": "CertificateStatus",
         "type": "string"
       },
+      "CertificateTestEnqueued": {
+        "description": "Response for a staging test: its tracking task. No certificate is created.",
+        "properties": {
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          },
+          "task_status": {
+            "title": "Task Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task_id",
+          "task_status"
+        ],
+        "title": "CertificateTestEnqueued",
+        "type": "object"
+      },
       "ClusterNodeStatus": {
         "description": "One node's position relative to the shared config version.",
         "properties": {
@@ -9013,6 +9032,53 @@
           }
         ],
         "summary": "Request Letsencrypt Certificate",
+        "tags": [
+          "certificates"
+        ]
+      }
+    },
+    "/api/v1/certificates/letsencrypt/test": {
+      "post": {
+        "description": "Run the same request against Let's Encrypt staging. Admin-only.\n\nSame body and checks as ``POST /letsencrypt``, but no certificate row: the\nworker issues on staging and discards the result. Poll ``GET /tasks/{id}``\nfor ``{ok, simulated, challenge, domain_names, error}``. Audited, because it\ncreates real staging ACME orders.",
+        "operationId": "request_letsencrypt_staging_test_api_v1_certificates_letsencrypt_test_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LetsEncryptCertificateCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CertificateTestEnqueued"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Request Letsencrypt Staging Test",
         "tags": [
           "certificates"
         ]

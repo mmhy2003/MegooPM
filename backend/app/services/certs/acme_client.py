@@ -81,6 +81,31 @@ class ManualDnsProvider:
         return None
 
 
+class AcmeIssuanceError(RuntimeError):
+    """An ACME issuance failed. The text is what the CA said, one line per domain."""
+
+
+def _describe_failed_authorizations(failed_authzrs) -> str:
+    """``<domain>: <detail>`` for every failed challenge Let's Encrypt reported.
+
+    acme's ``ValidationError`` carries the failed authorizations but no text, so
+    without this a failed challenge was recorded as an empty ``last_error``.
+    """
+    lines: list[str] = []
+    for authzr in failed_authzrs:
+        domain = authzr.body.identifier.value
+        details = [
+            challb.error.detail or challb.error.description or challb.error.typ
+            for challb in authzr.body.challenges
+            if challb.error is not None
+        ]
+        if not details:
+            status = getattr(authzr.body.status, "name", authzr.body.status)
+            details = [f"authorization {status}"]
+        lines.extend(f"{domain}: {detail}" for detail in details)
+    return "\n".join(lines) or "Let's Encrypt refused the authorizations"
+
+
 def _generate_key() -> rsa.RSAPrivateKey:
     return rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
@@ -150,6 +175,10 @@ class AcmeIssuer:
     The ACME account key is loaded from / persisted to the shared certs volume
     via the injected ``account_key_store`` callbacks, so the account is created
     once and reused across issuances.
+
+    Challenges are removed after every issuance, successful or not: HTTP-01
+    token files are deleted and DNS-01 TXT records are withdrawn. A failure is
+    raised as :class:`AcmeIssuanceError` carrying the CA's own message.
     """
 
     def __init__(
@@ -222,6 +251,21 @@ class AcmeIssuer:
         raise RuntimeError(f"ACME server offered no {self._challenge_type} challenge")
 
     def issue(self, domain_names: list[str]) -> IssuedCertificate:
+        """Issue over ACME. Failures carry the CA's own words (see AcmeIssuanceError)."""
+        from acme import errors
+
+        try:
+            return self._issue(domain_names)
+        except errors.ValidationError as exc:
+            raise AcmeIssuanceError(_describe_failed_authorizations(exc.failed_authzrs)) from exc
+        except AcmeIssuanceError:
+            raise
+        except Exception as exc:
+            if str(exc):
+                raise
+            raise AcmeIssuanceError(type(exc).__name__) from exc
+
+    def _issue(self, domain_names: list[str]) -> IssuedCertificate:
         if not domain_names:
             raise ValueError("At least one domain name is required")
 
@@ -258,7 +302,9 @@ class AcmeIssuer:
             token = challb.chall.encode("token")
             path = Path(self._http_challenge_dir)
             path.mkdir(parents=True, exist_ok=True)
-            (path / token).write_text(validation)
+            token_path = path / token
+            token_path.write_text(validation)
+            cleanups.append((str(token_path), validation))
         else:
             provider = self._dns_provider or ManualDnsProvider()
             name = challb.chall.validation_domain_name(domain)
@@ -268,7 +314,15 @@ class AcmeIssuer:
                 self._propagation_check(name, validation)
 
     def _cleanup_challenges(self, cleanups: list) -> None:
-        if self._challenge_type == ChallengeType.DNS_01 and self._dns_provider:
+        if self._challenge_type == ChallengeType.HTTP_01:
+            # Tokens are single-use. Left behind, they pile up with every run.
+            for token_path, _ in cleanups:
+                try:
+                    Path(token_path).unlink(missing_ok=True)
+                except OSError:  # cleanup must not mask the issuance result
+                    pass
+            return
+        if self._dns_provider:
             for name, value in cleanups:
                 try:
                     self._dns_provider.remove_txt_record(name, value)
@@ -282,6 +336,7 @@ def _leaf_expiry(fullchain_pem: str) -> datetime:
 
 
 __all__ = [
+    "AcmeIssuanceError",
     "AcmeIssuer",
     "CertIssuer",
     "ChallengeType",

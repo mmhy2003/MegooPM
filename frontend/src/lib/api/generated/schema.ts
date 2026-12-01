@@ -588,6 +588,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/certificates/letsencrypt/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Request Letsencrypt Staging Test
+         * @description Run the same request against Let's Encrypt staging. Admin-only.
+         *
+         *     Same body and checks as ``POST /letsencrypt``, but no certificate row: the
+         *     worker issues on staging and discards the result. Poll ``GET /tasks/{id}``
+         *     for ``{ok, simulated, challenge, domain_names, error}``. Audited, because it
+         *     creates real staging ACME orders.
+         */
+        post: operations["request_letsencrypt_staging_test_api_v1_certificates_letsencrypt_test_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/certificates/{cert_id}": {
         parameters: {
             query?: never;
@@ -3211,6 +3236,16 @@ export interface components {
          * @enum {string}
          */
         CertificateStatus: "pending" | "active" | "failed" | "expired";
+        /**
+         * CertificateTestEnqueued
+         * @description Response for a staging test: its tracking task. No certificate is created.
+         */
+        CertificateTestEnqueued: {
+            /** Task Id */
+            task_id: string;
+            /** Task Status */
+            task_status: string;
+        };
         /**
          * ClusterNodeStatus
          * @description One node's position relative to the shared config version.
@@ -7157,6 +7192,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CertificateIssued"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    request_letsencrypt_staging_test_api_v1_certificates_letsencrypt_test_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LetsEncryptCertificateCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CertificateTestEnqueued"];
                 };
             };
             /** @description Validation Error */

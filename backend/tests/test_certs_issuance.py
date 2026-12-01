@@ -229,3 +229,208 @@ def test_new_client_surfaces_registration_errors(monkeypatch) -> None:
 
     with pytest.raises(errors.Error, match="invalid contact"):
         _acme_issuer_no_store()._new_client(jose.JWKRSA(key=_generate_key()))
+
+
+# --- build_acme_issuer: the account key follows the directory -----------------------
+
+from app.core.config import settings  # noqa: E402
+from app.services.certs.issuance import build_acme_issuer  # noqa: E402
+
+
+def test_build_acme_issuer_stores_the_account_key_under_its_directory(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr(settings, "nginx_certs_dir", str(tmp_path))
+    issuer = build_acme_issuer(
+        directory_url="https://staging.test/directory",
+        account_email="ops@example.com",
+        challenge_type=ChallengeType.HTTP_01,
+    )
+    issuer._write_account_key("STAGING-KEY")
+
+    assert issuer._directory_url == "https://staging.test/directory"
+    assert issuer._account_email == "ops@example.com"
+    assert issuer._read_account_key() == "STAGING-KEY"
+    assert (
+        storage.read_account_key(
+            str(tmp_path), "https://staging.test/directory", settings.acme_account_email
+        )
+        == "STAGING-KEY"
+    )
+    assert (
+        storage.read_account_key(
+            str(tmp_path), settings.acme_directory_url, settings.acme_account_email
+        )
+        is None
+    )
+
+
+def test_build_acme_issuer_wires_propagation_only_for_dns01() -> None:
+    dns = build_acme_issuer(
+        directory_url="https://staging.test/directory",
+        account_email=None,
+        challenge_type=ChallengeType.DNS_01,
+    )
+    http = build_acme_issuer(
+        directory_url="https://staging.test/directory",
+        account_email=None,
+        challenge_type=ChallengeType.HTTP_01,
+    )
+    assert dns._propagation_check is not None
+    assert http._propagation_check is None
+
+
+def test_build_issuer_keys_the_account_by_the_meta_directory(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(settings, "nginx_certs_dir", str(tmp_path))
+    cert = _pending_cert()
+    cert.meta = {"challenge": "http-01", "directory_url": "https://other.test/directory"}
+
+    issuer = build_issuer(cert)
+    issuer._write_account_key("OTHER-KEY")
+
+    assert issuer._directory_url == "https://other.test/directory"
+    assert (
+        storage.read_account_key(
+            str(tmp_path), "https://other.test/directory", settings.acme_account_email
+        )
+        == "OTHER-KEY"
+    )
+
+
+# --- what Let's Encrypt said, and HTTP-01 token cleanup -------------------------------
+
+from types import SimpleNamespace  # noqa: E402
+
+from app.services.certs.acme_client import AcmeIssuanceError  # noqa: E402
+
+
+def _failed_authzr(domain: str, detail: str):
+    from acme import challenges, messages
+
+    challb = messages.ChallengeBody(
+        chall=challenges.HTTP01(token=b"t" * 32),
+        status=messages.STATUS_INVALID,
+        error=messages.Error(typ="urn:ietf:params:acme:error:unauthorized", detail=detail),
+    )
+    body = messages.Authorization(
+        identifier=messages.Identifier(typ=messages.IDENTIFIER_FQDN, value=domain),
+        challenges=[challb],
+        status=messages.STATUS_INVALID,
+    )
+    return messages.AuthorizationResource(body=body, uri=f"https://acme.test/authz/{domain}")
+
+
+class _HttpChallb:
+    def __init__(self, seed: bytes) -> None:
+        from acme import challenges
+
+        self.chall = challenges.HTTP01(token=seed * 32)
+
+    def response_and_validation(self, account_jwk):
+        return self.chall.response_and_validation(account_jwk)
+
+
+class _FakeAcmeClient:
+    """Order with one authorization per domain; records the token files seen at answer time."""
+
+    def __init__(self, domains: list[str], finalize, challenge_dir) -> None:
+        self.order = SimpleNamespace(
+            authorizations=[
+                SimpleNamespace(
+                    body=SimpleNamespace(
+                        identifier=SimpleNamespace(value=d),
+                        challenges=[_HttpChallb(bytes([65 + i]))],
+                    )
+                )
+                for i, d in enumerate(domains)
+            ]
+        )
+        self._finalize = finalize
+        self.dir = challenge_dir
+        self.seen: list[str] = []
+
+    def new_order(self, csr_pem):
+        return self.order
+
+    def answer_challenge(self, challb, response):
+        token = challb.chall.encode("token")
+        assert (self.dir / token).is_file()
+        self.seen.append(token)
+
+    def poll_and_finalize(self, order):
+        return self._finalize()
+
+
+def _http_issuer(tmp_path, monkeypatch, fake: _FakeAcmeClient) -> AcmeIssuer:
+    issuer = AcmeIssuer(
+        directory_url="https://acme.test/directory",
+        account_email=None,
+        http_challenge_dir=str(tmp_path),
+        read_account_key=lambda: None,
+        write_account_key=lambda pem: None,
+    )
+    monkeypatch.setattr(issuer, "_new_client", lambda jwk: fake)
+    return issuer
+
+
+def test_a_failed_validation_reads_lets_encrypts_detail_per_domain(tmp_path, monkeypatch) -> None:
+    from acme import errors
+
+    def refuse():
+        raise errors.ValidationError(
+            [
+                _failed_authzr(
+                    "app.example.com",
+                    "203.0.113.10: Invalid response from http://app.example.com/x: 404",
+                ),
+                _failed_authzr(
+                    "www.example.com", "DNS problem: NXDOMAIN looking up A for www.example.com"
+                ),
+            ]
+        )
+
+    fake = _FakeAcmeClient(["app.example.com", "www.example.com"], refuse, tmp_path)
+    with pytest.raises(AcmeIssuanceError) as caught:
+        _http_issuer(tmp_path, monkeypatch, fake).issue(["app.example.com", "www.example.com"])
+
+    assert str(caught.value).splitlines() == [
+        "app.example.com: 203.0.113.10: Invalid response from http://app.example.com/x: 404",
+        "www.example.com: DNS problem: NXDOMAIN looking up A for www.example.com",
+    ]
+
+
+def test_an_error_without_text_is_named_by_its_class(tmp_path, monkeypatch) -> None:
+    class Silent(Exception):
+        pass
+
+    def silent():
+        raise Silent()
+
+    fake = _FakeAcmeClient(["app.example.com"], silent, tmp_path)
+    with pytest.raises(AcmeIssuanceError, match="^Silent$"):
+        _http_issuer(tmp_path, monkeypatch, fake).issue(["app.example.com"])
+
+
+def test_http01_tokens_are_removed_after_success(tmp_path, monkeypatch) -> None:
+    pem = SelfSignedIssuer().issue(["app.example.com"]).fullchain_pem
+    fake = _FakeAcmeClient(
+        ["app.example.com"], lambda: SimpleNamespace(fullchain_pem=pem), tmp_path
+    )
+
+    _http_issuer(tmp_path, monkeypatch, fake).issue(["app.example.com"])
+
+    assert len(fake.seen) == 1  # the token existed while the challenge was answered
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_http01_tokens_are_removed_after_failure(tmp_path, monkeypatch) -> None:
+    def boom():
+        raise RuntimeError("order failed")
+
+    fake = _FakeAcmeClient(["app.example.com", "www.example.com"], boom, tmp_path)
+    with pytest.raises(RuntimeError, match="order failed") as caught:
+        _http_issuer(tmp_path, monkeypatch, fake).issue(["app.example.com", "www.example.com"])
+
+    assert type(caught.value) is RuntimeError
+    assert len(fake.seen) == 2
+    assert list(tmp_path.iterdir()) == []
