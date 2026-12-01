@@ -72,9 +72,17 @@ class CertificateIssued(BaseModel):
     task_status: str
 
 
+class CertificateTestEnqueued(BaseModel):
+    """Response for a staging test: its tracking task. No certificate is created."""
+
+    task_id: str
+    task_status: str
+
+
 __all__ = [
     "CertificateIssued",
     "CertificateRead",
+    "CertificateTestEnqueued",
     "CustomCertificateCreate",
     "LetsEncryptCertificateCreate",
 ]

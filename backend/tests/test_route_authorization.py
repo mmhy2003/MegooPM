@@ -96,6 +96,7 @@ ROUTE_ROLES: dict[tuple[str, str], str] = {
     ("GET", "/api/v1/certificates"): "admin",
     ("POST", "/api/v1/certificates/custom"): "admin",
     ("POST", "/api/v1/certificates/letsencrypt"): "admin",
+    ("POST", "/api/v1/certificates/letsencrypt/test"): "admin",
     ("DELETE", "/api/v1/certificates/{cert_id}"): "admin",
     ("GET", "/api/v1/certificates/{cert_id}"): "admin",
     ("POST", "/api/v1/certificates/{cert_id}/renew"): "admin",
