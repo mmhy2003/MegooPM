@@ -30,25 +30,20 @@ from app.services.certs.dns_providers.propagation import check_propagation
 from app.services.certs.validation import extract_domain_names
 
 
-def build_issuer(
-    certificate: Certificate,
+def build_acme_issuer(
     *,
+    directory_url: str,
+    account_email: str | None,
+    challenge_type: str,
     dns_provider: DnsProvider | None = None,
-) -> CertIssuer:
-    """Return the issuer appropriate for a certificate's provider and settings.
+) -> AcmeIssuer:
+    """An :class:`AcmeIssuer` on ``directory_url``. Real issuance and the staging test share it.
 
-    ``self_signed`` (and any provider when ``acme_self_signed`` is on) yields a
-    :class:`SelfSignedIssuer`; ``letsencrypt`` yields an :class:`AcmeIssuer`
-    bound to the configured directory URL and challenge type. The challenge type
-    and DNS provider come from the certificate's ``meta`` (``challenge`` key);
-    DNS-01 issuers also confirm the TXT record is visible before answering,
-    by the route ``acme_dns_propagation_mode`` selects.
+    The account key is read and written under ``directory_url``, the directory
+    actually used, so staging and production each keep their own account.
+    DNS-01 issuers also confirm the TXT record is visible before answering, by
+    the route ``acme_dns_propagation_mode`` selects.
     """
-    if certificate.provider == CertificateProvider.self_signed or settings.acme_self_signed:
-        return SelfSignedIssuer()
-
-    meta = certificate.meta or {}
-    challenge_type = meta.get("challenge", ChallengeType.HTTP_01)
     propagation_check = None
     if challenge_type == ChallengeType.DNS_01:
         propagation_check = functools.partial(
@@ -60,23 +55,45 @@ def build_issuer(
             settle_seconds=settings.acme_dns_propagation_settle_seconds,
         )
     return AcmeIssuer(
-        directory_url=meta.get("directory_url") or settings.acme_directory_url,
-        account_email=meta.get("account_email") or settings.acme_account_email,
+        directory_url=directory_url,
+        account_email=account_email,
         http_challenge_dir=settings.acme_http_challenge_dir,
         read_account_key=lambda: storage.read_account_key(
-            settings.nginx_certs_dir,
-            settings.acme_directory_url,
-            settings.acme_account_email,
+            settings.nginx_certs_dir, directory_url, settings.acme_account_email
         ),
         write_account_key=lambda pem: storage.write_account_key(
-            settings.nginx_certs_dir,
-            settings.acme_directory_url,
-            settings.acme_account_email,
-            pem,
+            settings.nginx_certs_dir, directory_url, settings.acme_account_email, pem
         ),
         challenge_type=challenge_type,
         dns_provider=dns_provider,
         propagation_check=propagation_check,
+    )
+
+
+def build_issuer(
+    certificate: Certificate,
+    *,
+    dns_provider: DnsProvider | None = None,
+) -> CertIssuer:
+    """Return the issuer appropriate for a certificate's provider and settings.
+
+    ``self_signed`` (and any provider when ``acme_self_signed`` is on) yields a
+    :class:`SelfSignedIssuer`; ``letsencrypt`` yields an :class:`AcmeIssuer`
+    bound to the configured directory URL and challenge type. The challenge type
+    and DNS provider come from the certificate's ``meta`` (``challenge`` key),
+    as may a ``directory_url`` that overrides the configured one. The ACME path
+    goes through :func:`build_acme_issuer`, so the account key is kept under
+    the directory actually used.
+    """
+    if certificate.provider == CertificateProvider.self_signed or settings.acme_self_signed:
+        return SelfSignedIssuer()
+
+    meta = certificate.meta or {}
+    return build_acme_issuer(
+        directory_url=meta.get("directory_url") or settings.acme_directory_url,
+        account_email=meta.get("account_email") or settings.acme_account_email,
+        challenge_type=meta.get("challenge", ChallengeType.HTTP_01),
+        dns_provider=dns_provider,
     )
 
 
@@ -130,4 +147,4 @@ def issue_for_certificate(
         raise
 
 
-__all__ = ["build_issuer", "issue_for_certificate"]
+__all__ = ["build_acme_issuer", "build_issuer", "issue_for_certificate"]

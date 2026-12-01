@@ -229,3 +229,69 @@ def test_new_client_surfaces_registration_errors(monkeypatch) -> None:
 
     with pytest.raises(errors.Error, match="invalid contact"):
         _acme_issuer_no_store()._new_client(jose.JWKRSA(key=_generate_key()))
+
+
+# --- build_acme_issuer: the account key follows the directory -----------------------
+
+from app.core.config import settings  # noqa: E402
+from app.services.certs.issuance import build_acme_issuer  # noqa: E402
+
+
+def test_build_acme_issuer_stores_the_account_key_under_its_directory(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr(settings, "nginx_certs_dir", str(tmp_path))
+    issuer = build_acme_issuer(
+        directory_url="https://staging.test/directory",
+        account_email="ops@example.com",
+        challenge_type=ChallengeType.HTTP_01,
+    )
+    issuer._write_account_key("STAGING-KEY")
+
+    assert issuer._directory_url == "https://staging.test/directory"
+    assert issuer._account_email == "ops@example.com"
+    assert issuer._read_account_key() == "STAGING-KEY"
+    assert (
+        storage.read_account_key(
+            str(tmp_path), "https://staging.test/directory", settings.acme_account_email
+        )
+        == "STAGING-KEY"
+    )
+    assert (
+        storage.read_account_key(
+            str(tmp_path), settings.acme_directory_url, settings.acme_account_email
+        )
+        is None
+    )
+
+
+def test_build_acme_issuer_wires_propagation_only_for_dns01() -> None:
+    dns = build_acme_issuer(
+        directory_url="https://staging.test/directory",
+        account_email=None,
+        challenge_type=ChallengeType.DNS_01,
+    )
+    http = build_acme_issuer(
+        directory_url="https://staging.test/directory",
+        account_email=None,
+        challenge_type=ChallengeType.HTTP_01,
+    )
+    assert dns._propagation_check is not None
+    assert http._propagation_check is None
+
+
+def test_build_issuer_keys_the_account_by_the_meta_directory(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(settings, "nginx_certs_dir", str(tmp_path))
+    cert = _pending_cert()
+    cert.meta = {"challenge": "http-01", "directory_url": "https://other.test/directory"}
+
+    issuer = build_issuer(cert)
+    issuer._write_account_key("OTHER-KEY")
+
+    assert issuer._directory_url == "https://other.test/directory"
+    assert (
+        storage.read_account_key(
+            str(tmp_path), "https://other.test/directory", settings.acme_account_email
+        )
+        == "OTHER-KEY"
+    )
