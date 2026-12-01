@@ -99,7 +99,7 @@ The engine moved from v1.6.4 to v1.8.1. Notes measured on v1.8.1:
 | Redirection host, every server | when switched on (default on) | `server_rewrite_by_lua_block` |
 | 404 host, every server | when switched on (default on) | `server_rewrite_by_lua_block` |
 | Default-TLS site (one per certificate) | always | `server_rewrite_by_lua_file` |
-| Default :80 server (`infra/nginx/nginx.conf`) | always, except `/healthz` | `server_rewrite_by_lua_block` |
+| Default :80 server (`infra/nginx/nginx.conf`) | always, except `/healthz` and the ACME challenge path | `server_rewrite_by_lua_block` |
 
 **Why two hooks.** A server that answers with `return` — a redirect, a 404, the
 default site, a Force-SSL bounce to HTTPS — does so in nginx's rewrite phase,
@@ -113,7 +113,8 @@ host's Live logs key (`check("r3")`): they run before the block's own
 [`live-logs.md`](live-logs.md)).
 `infra/nginx/tests/bouncer-phase.sh` checks both hooks end to end against a
 real CrowdSec: clean requests, a POST body, an AppSec probe, a ban, a captcha,
-the default server and its healthcheck.
+the default server and its healthcheck, and the ACME challenge path for a
+banned client.
 
 **AppSec fails closed there too.** The bouncer runs
 `APPSEC_FAILURE_ACTION=deny`, so while CrowdSec's AppSec listener is unreachable
@@ -121,6 +122,16 @@ the default server and its healthcheck.
 hub update — every enforcing server refuses traffic: protected proxy hosts,
 redirection and 404 hosts with the switch on, and the default sites. The
 default server's `/healthz` is exempt so an outage cannot get nginx restarted.
+
+**The ACME challenge path is never checked over plain HTTP.**
+`megoopm_crowdsec_check.lua` returns early for `/.well-known/acme-challenge/`
+when the scheme is `http`, on every server that calls it: the default server,
+proxy, redirection and 404 hosts, and static sites. Every port-80 block maps
+that path to the token folder, never to an upstream, so a ban or an AppSec
+outage cannot fail a Let's Encrypt validation or renewal. Access lists and
+maintenance mode already leave this path open. Tokens are random and useless
+without the account key. Over HTTPS the path reaches the host's app and stays
+checked.
 
 The switch is **CrowdSec protection**: on the proxy-host dialog's *Advanced*
 tab, and on *Details* in the redirection- and 404-host dialogs.

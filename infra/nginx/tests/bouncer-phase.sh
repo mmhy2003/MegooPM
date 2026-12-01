@@ -32,6 +32,7 @@ docker network create "$NET" >/dev/null
 
 docker run -d --name bp-crowdsec --network "$NET" --network-alias crowdsec \
   -e DISABLE_ONLINE_API=true -e BOUNCER_KEY_megoopm="$KEY" \
+  -e CROWDSEC_BYPASS_DB_VOLUME_CHECK=true \
   -e COLLECTIONS="crowdsecurity/appsec-virtual-patching crowdsecurity/appsec-generic-rules" \
   -v "$REPO/infra/crowdsec/acquis/appsec.yaml:/etc/crowdsec/acquis.d/appsec.yaml:ro" \
   -v "$REPO/infra/crowdsec/appsec-body-size.yaml:/etc/crowdsec/appsec-configs/megoopm-body-size.yaml:ro" \
@@ -42,6 +43,10 @@ for _ in $(seq 60); do
 done
 
 mkdir -p "$WORK/nginx/conf.d/stream" "$WORK/nginx/default"
+# An HTTP-01 token, served by the default server's challenge location.
+mkdir -p "$WORK/certs/_acme-challenge"
+echo PROBE-TOKEN > "$WORK/certs/_acme-challenge/probe-token"
+chmod -R a+rX "$WORK"
 cat > "$WORK/nginx/conf.d/probe.conf" <<'EOF'
 server { listen 8001; access_by_lua_file /etc/nginx/lua/megoopm_crowdsec.lua;
          # Content phase, like a proxy host's proxy_pass. A `return` here would
@@ -116,6 +121,14 @@ docker exec bp-crowdsec cscli decisions add --ip "$CLIENT_IP" --duration 1h >/de
 wait_for_stream
 expect "ban, default server"          403 "$(status 80 /)"
 expect "ban, default server /healthz" 200 "$(status 80 /healthz)"
+# The ACME challenge path is never checked over plain HTTP: a banned client
+# (Let's Encrypt's validators share IPs with the world) still gets the token
+# on the default server, and still reaches each probe server's own answer.
+expect "ban, default server ACME token"       200 "$(status 80 /.well-known/acme-challenge/probe-token)"
+expect "ban, access reference ACME path"      200 "$(status 8001 /.well-known/acme-challenge/x)"
+expect "ban, server-level return ACME path"   302 "$(status 8002 /.well-known/acme-challenge/x)"
+expect "ban, location-level return ACME path" 404 "$(status 8003 /.well-known/acme-challenge/x)"
+expect "ban, server-rewrite / still refused"  403 "$(status 80 /)"
 
 # 6. With the bouncer uninitialised, requests pass and the error is logged
 #    once per worker, not once per request: the default sites call the check
